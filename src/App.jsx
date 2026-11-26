@@ -8,6 +8,10 @@ import { boot, menuMusic, gameMusic, isMuted, setMuted, onMute, sfx } from "./au
 import { pfStatus, pfDeposit, pfSign, pfSettle, pfRoundUp } from "./pf-pay";
 
 // stakes this device made that still wait for a result or a refund
+// Solana RPC for staking. Set REACT_APP_SOLANA_RPC in Vercel env (never commit the key).
+// The public mainnet RPC rejects browser requests (403), so this must be set in production.
+const SOLANA_RPC = process.env.REACT_APP_SOLANA_RPC || undefined;
+
 const PEND = "pf_as_stakes";
 const pendingStakes = () => { try { return JSON.parse(localStorage.getItem(PEND) || "[]"); } catch { return []; } };
 const savePending = l => { try { localStorage.setItem(PEND, JSON.stringify(l)); } catch {} };
@@ -62,7 +66,7 @@ export default function App() {
       setErr("");
       if (stake) {
         const pfRoom = id + "-" + Math.random().toString(36).slice(2, 10);
-        const r = await pfDeposit({ game: "associations", room: pfRoom, amount: stake, onStatus: setBusy });
+        const r = await pfDeposit({ game: "associations", room: pfRoom, amount: stake, rpc: SOLANA_RPC, onStatus: setBusy });
         addPending({ room: pfRoom, sig: r.signature, amount: stake, t: Date.now() });
         extra = { stake, pfRoom, p1Tx: r.signature, p1Wallet: r.wallet };
       }
@@ -84,7 +88,7 @@ export default function App() {
       const hold = await runTransaction(ref(db, "games/" + id), cur => (cur && cur.status === "waiting" ? { ...cur, p2: me(), status: "paying", payingAt: Date.now() } : undefined));
       if (!hold.committed) { setErr("Someone else joined first."); return; }
       try {
-        const r = await pfDeposit({ game: "associations", room: d.pfRoom, amount: d.stake, onStatus: setBusy });
+        const r = await pfDeposit({ game: "associations", room: d.pfRoom, amount: d.stake, rpc: SOLANA_RPC, onStatus: setBusy });
         addPending({ room: d.pfRoom, sig: r.signature, amount: d.stake, t: Date.now() });
         await runTransaction(ref(db, "games/" + id), cur => (cur ? { ...cur, p2Tx: r.signature, p2Wallet: r.wallet, status: "active", turn: "p1", turnAt: Date.now(), didOpen: false, acted: false } : cur));
       } catch (e) {
