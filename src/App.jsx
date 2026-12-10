@@ -85,14 +85,16 @@ export default function App() {
     if (d.stake) {
       if (!window.confirm(`This match has a stake of ${d.stake} FREEDOM from each player. The winner gets ${Math.floor(d.stake * 2 * 0.95)} FREEDOM. Stake and join?`)) return;
       // reserve the seat first, so two people never stake for the same seat
-      const hold = await runTransaction(ref(db, "games/" + id), cur => (cur && cur.status === "waiting" ? { ...cur, p2: me(), status: "paying", payingAt: Date.now() } : undefined));
+      // A transaction first runs on the local copy, which is null until the room is cached: return null (not undefined)
+      // then, so Firebase retries with the real value instead of aborting ("Someone else joined first" for everyone).
+      const hold = await runTransaction(ref(db, "games/" + id), cur => (!cur ? cur : cur.status === "waiting" ? { ...cur, p2: me(), status: "paying", payingAt: Date.now() } : undefined));
       if (!hold.committed) { setErr("Someone else joined first."); return; }
       try {
         const r = await pfDeposit({ game: "associations", room: d.pfRoom, amount: d.stake, rpc: SOLANA_RPC, onStatus: setBusy });
         addPending({ room: d.pfRoom, sig: r.signature, amount: d.stake, t: Date.now() });
         await runTransaction(ref(db, "games/" + id), cur => (cur ? { ...cur, p2Tx: r.signature, p2Wallet: r.wallet, status: "active", turn: "p1", turnAt: Date.now(), didOpen: false, acted: false } : cur));
       } catch (e) {
-        await runTransaction(ref(db, "games/" + id), cur => (cur && cur.status === "paying" && cur.p2?.id === uid ? { ...cur, p2: null, status: "waiting" } : undefined)).catch(() => {});
+        await runTransaction(ref(db, "games/" + id), cur => (!cur ? cur : cur.status === "paying" && cur.p2?.id === uid ? { ...cur, p2: null, status: "waiting" } : undefined)).catch(() => {});
         setBusy(""); setErr(e.message); return;
       }
       setBusy("");
