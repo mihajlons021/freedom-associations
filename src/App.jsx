@@ -12,7 +12,7 @@ import { pfStatus, pfDeposit, pfSign, pfSettle, pfRoundUp, pfCheckStake } from "
 // stakes this device made that still wait for a result or a refund
 // Solana RPC for staking. Set REACT_APP_SOLANA_RPC in Vercel env (never commit the key).
 // The public mainnet RPC rejects browser requests (403), so this must be set in production.
-const SOLANA_RPC = process.env.REACT_APP_SOLANA_RPC || undefined;
+const SOLANA_RPC = import.meta.env.REACT_APP_SOLANA_RPC || undefined;
 
 const PEND = "pf_as_stakes";
 const pendingStakes = () => { try { return JSON.parse(localStorage.getItem(PEND) || "[]"); } catch { return []; } };
