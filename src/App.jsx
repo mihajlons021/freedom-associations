@@ -7,7 +7,7 @@ import { makeLogin } from "./pf-login";
 import { BOARDS } from "./boards";
 import * as G from "./logic";
 import { boot, menuMusic, gameMusic, isMuted, setMuted, onMute, sfx } from "./audio";
-import { pfStatus, pfDeposit, pfSign, pfSettle, pfRoundUp } from "./pf-pay";
+import { pfStatus, pfDeposit, pfSign, pfSettle, pfRoundUp, pfCheckStake } from "./pf-pay";
 
 // stakes this device made that still wait for a result or a refund
 // Solana RPC for staking. Set REACT_APP_SOLANA_RPC in Vercel env (never commit the key).
@@ -98,6 +98,8 @@ export default function App() {
     if (d.p1?.id === uid) { setErr("That's your own room — share the code with a friend."); return; }
     if (d.status !== "waiting") { setErr(d.status === "paying" ? "Someone is joining this room right now." : "That game has already started."); return; }
     if (d.stake) {
+      try { setBusy("Checking the creator's stake on the blockchain…"); await pfCheckStake({ game: "associations", room: d.pfRoom, deposit: d.p1Tx, wallet: d.p1Wallet, amount: d.stake }); setBusy(""); }
+      catch (e) { setBusy(""); setErr(e.message); return; }
       if (!window.confirm(`This match has a stake of ${d.stake} FREEDOM from each player. The winner gets ${Math.floor(d.stake * 2 * 0.95)} FREEDOM. Stake and join?`)) return;
       // reserve the seat first, so two people never stake for the same seat
       // A transaction first runs on the local copy, which is null until the room is cached: return null (not undefined)
@@ -420,14 +422,16 @@ function StakeBox({ g, roomId }) {
     let alive = true;
     pfRoundUp({
       game: "associations", room: g.pfRoom, deposits: [g.p1Tx, g.p2Tx],
-      resultFrom: chk => (g.winner === "draw" ? "draw" : chk.find(x => x.sig === g[g.winner + "Tx"]).player),
+      // winner and players come from the seat wallets the database rules bind, never from the deposit references
+      seats: [g.p1Wallet, g.p2Wallet],
+      result: g.winner === "draw" ? "draw" : g.winner === "p1" || g.winner === "p2" ? g[g.winner + "Wallet"] : "",
       store: {
         put: (w, sig) => set(ref(db, `games/${roomId}/pfsigs/${w}`), sig),
         watch: cb => onValue(ref(db, `games/${roomId}/pfsigs`), s => cb(s.val() || {})),
       },
       onStatus: t => alive && setMsg(t),
       onPaid: r => { if (!alive) return; setDone(true); [g.p1Tx, g.p2Tx].forEach(dropPending); setMsg(r ? (r.kind === "draw" ? "Both stakes returned." : `Paid ${r.transfers[0].amount} FREEDOM to the winner ✅`) : "This match has already been paid out."); },
-    }).then(rd => { if (alive) { setRound(rd); setMsg("Confirm the result so the match closes. Free, nothing leaves your wallet."); } })
+    }).then(rd => { if (alive) { setRound(rd); setMsg(rd.pays(uid) + " Confirm the result so the match closes. Free, nothing leaves your wallet."); } })
       .catch(e => alive && setMsg(e.message));
     const t = setTimeout(() => alive && setAskable(true), 180000);
     return () => { alive = false; clearTimeout(t); };
