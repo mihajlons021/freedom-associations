@@ -2,6 +2,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { initializeApp } from "firebase/app";
 import { getDatabase, ref, set, get, onValue, runTransaction, remove } from "firebase/database";
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "firebase/auth";
+import { makeLogin } from "./pf-login";
 import { BOARDS } from "./boards";
 import * as G from "./logic";
 import { boot, menuMusic, gameMusic, isMuted, setMuted, onMute, sfx } from "./audio";
@@ -19,9 +21,18 @@ const addPending = x => savePending([...pendingStakes().filter(p => p.sig !== x.
 const dropPending = sig => savePending(pendingStakes().filter(p => p.sig !== sig));
 
 const FB = { apiKey: "AIzaSyAKmKRj7Hhy4K6DsY_XDbqLb3oYOwZC5jw", authDomain: "project-freedom-a004e.firebaseapp.com", databaseURL: "https://project-freedom-a004e-default-rtdb.firebaseio.com", projectId: "project-freedom-a004e", storageBucket: "project-freedom-a004e.firebasestorage.app", messagingSenderId: "844172246267", appId: "1:844172246267:web:a31b8cd6affe8337f7845e" };
-let db = null; try { db = getDatabase(initializeApp(FB)); } catch (e) {}
-
-const uid = (() => { try { let id = localStorage.getItem("_pgf"); if (!id) { id = "u" + Date.now().toString(36) + Math.random().toString(36).slice(2); localStorage.setItem("_pgf", id); } return id; } catch { return "u" + Math.random().toString(36).slice(2); } })();
+let db = null, login = null;
+try {
+  const app = initializeApp(FB); db = getDatabase(app);
+  login = makeLogin({ auth: getAuth(app), signInAnonymously, signInWithCustomToken, onAuthStateChanged });
+} catch (e) {}
+// Who I am in the database: the Firebase sign-in (a guest, or my wallet). The rules check it on every write.
+let uid = null;
+async function signIn(needWallet) {
+  if (!login) throw new Error("Online play is unavailable right now.");
+  uid = needWallet ? await login.wallet() : await login.guest();
+  return uid;
+}
 const roomCode = () => Array.from({ length: 6 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
 const BOT_NAMES = ["Nova", "Echo", "Pixel", "Luna", "Atlas"];
 
@@ -51,7 +62,7 @@ export default function App() {
     });
   }, [roomId]);
 
-  const me = () => ({ id: uid, name: (name.trim() || "Player").slice(0, 16) });
+  const me = () => ({ id: uid || "local", name: (name.trim() || "Player").slice(0, 16) });
 
   function startPractice(exclude) {
     setMode("practice"); setRoomId(null); setRole("p1"); setErr("");
@@ -64,10 +75,12 @@ export default function App() {
     let extra = {};
     try {
       setErr("");
+      await signIn(!!stake || login.isWallet());
       if (stake) {
         const pfRoom = id + "-" + Math.random().toString(36).slice(2, 10);
         const r = await pfDeposit({ game: "associations", room: pfRoom, amount: stake, rpc: SOLANA_RPC, onStatus: setBusy });
         addPending({ room: pfRoom, sig: r.signature, amount: stake, t: Date.now() });
+        if (r.wallet !== uid) throw new Error("The stake came from another wallet than the one you logged in with.");
         extra = { stake, pfRoom, p1Tx: r.signature, p1Wallet: r.wallet };
       }
       await set(ref(db, "games/" + id), { ...G.newGame({ p1: me(), mode: "friend" }), createdAt: Date.now(), ...extra });
@@ -77,9 +90,11 @@ export default function App() {
   async function joinRoom(code) {
     const id = code.trim().toUpperCase(); setErr("");
     if (!db || id.length !== 6) { setErr("Enter the 6-letter room code."); return; }
+    try { await signIn(login.isWallet()); } catch (e) { setErr(e.message); return; }
     const snap = await get(ref(db, "games/" + id));
     const d = snap.val();
     if (!d) { setErr(`Room ${id} doesn't exist.`); return; }
+    try { await signIn(!!d.stake || login.isWallet()); } catch (e) { setErr(e.message); return; }
     if (d.p1?.id === uid) { setErr("That's your own room — share the code with a friend."); return; }
     if (d.status !== "waiting") { setErr(d.status === "paying" ? "Someone is joining this room right now." : "That game has already started."); return; }
     if (d.stake) {
@@ -92,6 +107,7 @@ export default function App() {
       try {
         const r = await pfDeposit({ game: "associations", room: d.pfRoom, amount: d.stake, rpc: SOLANA_RPC, onStatus: setBusy });
         addPending({ room: d.pfRoom, sig: r.signature, amount: d.stake, t: Date.now() });
+        if (r.wallet !== uid) throw new Error("The stake came from another wallet than the one you logged in with.");
         await runTransaction(ref(db, "games/" + id), cur => (cur ? { ...cur, p2Tx: r.signature, p2Wallet: r.wallet, status: "active", turn: "p1", turnAt: Date.now(), didOpen: false, acted: false } : cur));
       } catch (e) {
         await runTransaction(ref(db, "games/" + id), cur => (!cur ? cur : cur.status === "paying" && cur.p2?.id === uid ? { ...cur, p2: null, status: "waiting" } : undefined)).catch(() => {});
@@ -165,6 +181,7 @@ function Lobby({ name, setName, err, onPractice, onCreate, onJoin }) {
         </div>
         {err && <div className="err" role="alert">{err}</div>}
         {!ok && <div className="hint">Enter your name to start.</div>}
+        <WalletStats />
 
         {st?.enabled ? (
           <div className="stakes">
@@ -446,6 +463,21 @@ function PendingStakes() {
   );
 }
 
+// Guests play freely. A wallet login (one free signature) keeps the player's stats and is needed for stakes.
+function WalletStats() {
+  const [w, setW] = useState(() => (login?.isWallet() ? login.uid() : null));
+  const [msg, setMsg] = useState("");
+  useEffect(() => { login?.ready.then(() => setW(login.isWallet() ? login.uid() : null)); }, []);
+  if (!login) return null;
+  if (w) return <div className="hint">Wallet {w.slice(0, 4)}…{w.slice(-4)} · your results are saved</div>;
+  return (
+    <div className="hint">
+      Playing as a guest. <button className="btn ghost small" onClick={async () => { try { setMsg(""); setW(await signIn(true)); } catch (e) { setMsg(e.message); } }}>Connect wallet</button> to keep your results.
+      {msg && <div className="err" role="alert">{msg}</div>}
+    </div>
+  );
+}
+
 function MuteButton() {
   const [m, setM] = useState(isMuted());
   useEffect(() => onMute(setM), []);
@@ -454,11 +486,11 @@ function MuteButton() {
 
 // leaderboard (1-vs-1 only): every player updates their own row once
 async function recordResult(g, role, practice) {
-  if (practice || !db) return;
-  const me = g[role]; if (!me?.id) return;
+  if (practice || !db || !login?.isWallet()) return;   // guests play freely; only a wallet keeps stats
+  const me = g[role]; if (!me?.id || me.id !== login.uid()) return;
   try {
-    const r = ref(db, "leaderboard/" + me.id); const cur = (await get(r)).val() || {};
-    await set(r, { name: me.name, wins: (cur.wins || 0) + (g.winner === role ? 1 : 0), losses: (cur.losses || 0) + (g.winner !== role && g.winner !== "draw" ? 1 : 0), draws: (cur.draws || 0) + (g.winner === "draw" ? 1 : 0), points: (cur.points || 0) + (g.scores?.[role] || 0) });
+    const r = ref(db, "leaderboards/associations/" + me.id); const cur = (await get(r)).val() || {};
+    await set(r, { name: String(me.name || "Player").slice(0, 16), wins: (cur.wins || 0) + (g.winner === role ? 1 : 0), losses: (cur.losses || 0) + (g.winner !== role && g.winner !== "draw" ? 1 : 0), draws: (cur.draws || 0) + (g.winner === "draw" ? 1 : 0), points: (cur.points || 0) + (g.scores?.[role] || 0) });
   } catch (e) {}
 }
 
